@@ -82,6 +82,27 @@ struct mpqfs_writer {
 	uint32_t data_cursor; /* Current write offset for next file's data        */
 };
 
+/* -----------------------------------------------------------------------
+ * Internal: pluggable file encoder
+ *
+ * Writes the on-disk data of one file at the current output position and
+ * fills in entry->offset/compressed_size/file_size/flags.  |options| is
+ * passed through from mpq_writer_add_encoded() unchanged.
+ * ----------------------------------------------------------------------- */
+
+typedef mpqfs_error_code (*mpq_writer_encode_fn)(const mpqfs_io_t *io, void *ds,
+    const uint8_t *fileData, uint32_t fileSize,
+    uint16_t sectorSizeShift,
+    uint32_t fileOffset,
+    mpqfs_writer_file_t *entry,
+    unsigned options);
+
+/* Add a file whose data is written by |encode|.  This is the shared body
+ * of mpqfs_writer_add_file() and mpqfs_writer_add_file_ex(). */
+mpqfs_error_code mpq_writer_add_encoded(mpqfs_writer_t *writer, const char *filename,
+    const void *data, size_t size,
+    mpq_writer_encode_fn encode, unsigned options);
+
 #ifdef __cplusplus
 }
 #endif

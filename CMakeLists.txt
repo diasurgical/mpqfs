@@ -35,6 +35,11 @@ set(CMAKE_C_EXTENSIONS ON)
 option(MPQFS_USE_ZLIB  "Enable zlib decompression for MPQ_FILE_COMPRESS sectors"  ON)
 option(MPQFS_USE_BZIP2 "Enable bzip2 decompression for MPQ_FILE_COMPRESS sectors" ON)
 
+# The extended writer (mpqfs_writer_add_file_ex) is for packing tools.  It is
+# off by default so that engines which only write save games don't link it.
+# With MPQFS_USE_ZLIB/MPQFS_USE_BZIP2 it can also write those methods.
+option(MPQFS_WRITER_EX "Build the extended writer for packing archives" OFF)
+
 if(MPQFS_USE_ZLIB)
     if(NOT TARGET ZLIB::ZLIB)
         find_package(ZLIB REQUIRED)
@@ -91,6 +96,10 @@ endif()
 if(MPQFS_USE_BZIP2)
     target_compile_definitions(mpqfs_obj PUBLIC MPQFS_HAS_BZIP2=1)
     target_link_libraries(mpqfs_obj PRIVATE BZip2::BZip2)
+endif()
+if(MPQFS_WRITER_EX)
+    target_sources(mpqfs_obj PRIVATE src/mpq_writer_ex.c)
+    target_compile_definitions(mpqfs_obj PUBLIC MPQFS_HAS_WRITER_EX=1)
 endif()
 
 # --- Compiler warnings (platform-aware) ---

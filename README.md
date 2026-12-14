@@ -33,6 +33,7 @@ cmake --build build
 | `BUILD_SHARED_LIBS`  | `OFF`   | Build as shared library instead of static                  |
 | `MPQFS_USE_ZLIB`     | `ON`    | Enable zlib decompression for `MPQ_FILE_COMPRESS` sectors  |
 | `MPQFS_USE_BZIP2`    | `ON`    | Enable bzip2 decompression for `MPQ_FILE_COMPRESS` sectors |
+| `MPQFS_WRITER_EX`    | `OFF`   | Build the extended writer for packing archives (with zlib/bzip2 compression if enabled) |
 
 PKWARE DCL (implode/explode) is always built in — it has no external dependencies. zlib and bzip2 are only needed for MPQ archives that use the multi-method compression flag, which is common in Warcraft III but not in Diablo 1. On platforms where these libraries are unavailable, set `MPQFS_USE_ZLIB=OFF` and/or `MPQFS_USE_BZIP2=OFF`.
 
@@ -225,6 +226,24 @@ Every fallible function returns an `mpqfs_error_code` (`MPQFS_OK` on success); t
 | `mpqfs_writer_discard(writer)` | Discard without writing. NULL-safe. |
 
 `hash_table_size` is rounded up to the next power of two (minimum 4) and must be larger than the number of files to add.
+
+### Packing archives (`MPQFS_WRITER_EX=ON`)
+
+For archives that are distributed rather than rewritten, such as mods. These cost no binary size unless the option is on.
+
+| Function | Description |
+|----------|-------------|
+| `mpqfs_writer_supported_compression()` | The `MPQFS_COMPRESS_*` methods this build can write. |
+| `mpqfs_writer_set_sector_size_shift(writer, shift)` | Sector size `512 << shift` (default 3, max 10). Call before adding files. |
+| `mpqfs_writer_add_file_ex(writer, filename, data, size, methods)` | Add a file compressed with the given `MPQFS_COMPRESS_*` methods. |
+
+The methods decide the layout:
+
+- `MPQFS_COMPRESS_NONE`: stored raw, readable by any MPQ reader.
+- `MPQFS_COMPRESS_PKWARE` alone: `MPQ_FILE_IMPLODE`, as in the original Diablo archives.
+- Any other combination: `MPQ_FILE_COMPRESS`, and each sector uses whichever of the given methods is smallest for it.
+
+PKWARE output is the smallest the DCL format allows, from a full search over every stream variant, so it is much slower than `mpqfs_writer_add_file()`. Larger sectors let zlib and bzip2 compress better, but readers hold one decompressed sector per open stream.
 
 ### Crypto and compression primitives
 

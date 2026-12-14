@@ -776,6 +776,77 @@ MPQFS_API mpqfs_error_code mpqfs_writer_carry_forward(mpqfs_writer_t *writer,
 MPQFS_API mpqfs_error_code mpqfs_writer_carry_forward_all(mpqfs_writer_t *writer,
     mpqfs_archive_t *archive);
 
+#if defined(MPQFS_HAS_WRITER_EX) && MPQFS_HAS_WRITER_EX
+
+/*
+ * Extended writer (built with MPQFS_WRITER_EX=ON)
+ *
+ * For packing archives that are distributed rather than rewritten, such
+ * as mod archives: the caller picks the compression methods per file and
+ * the sector size, and the writer spends extra time to get the smallest
+ * output.
+ */
+
+/* Compression method flags for mpqfs_writer_add_file_ex().  The values
+ * are the MPQ sector method bytes. */
+#define MPQFS_COMPRESS_NONE 0x00U
+#define MPQFS_COMPRESS_ZLIB 0x02U
+#define MPQFS_COMPRESS_PKWARE 0x08U
+#define MPQFS_COMPRESS_BZIP2 0x10U
+
+/**
+ * Return the MPQFS_COMPRESS_* methods this build can write.  PKWARE is
+ * always available, zlib and bzip2 depend on MPQFS_USE_ZLIB and
+ * MPQFS_USE_BZIP2.
+ */
+MPQFS_API unsigned mpqfs_writer_supported_compression(void);
+
+/**
+ * Set the archive's sector size to 512 << @p shift bytes (default 3,
+ * 4096 bytes, as in the original Diablo archives).
+ *
+ * Larger sectors let zlib and bzip2 compress better, but every open
+ * stream keeps one decompressed sector in memory.  The sector size is
+ * archive-wide, so this must be called before any file is added (or
+ * carried forward).  @p shift may be at most 10 (512 KiB).
+ *
+ * @return MPQFS_OK, or MPQFS_ERR_INVALID_ARGUMENT if @p shift is out of
+ *         range or files were already added.
+ */
+MPQFS_API mpqfs_error_code mpqfs_writer_set_sector_size_shift(mpqfs_writer_t *writer,
+    uint16_t shift);
+
+/**
+ * Add a file, compressed with the given methods.
+ *
+ *   - MPQFS_COMPRESS_NONE: stored raw, readable by any MPQ reader.
+ *   - MPQFS_COMPRESS_PKWARE alone: MPQ_FILE_IMPLODE, the layout of the
+ *     original Diablo archives.
+ *   - Any other combination: MPQ_FILE_COMPRESS, and each sector uses
+ *     whichever of the given methods gives the smallest result.
+ *
+ * Sectors that do not shrink are stored raw, and a file where no sector
+ * shrinks is stored without an offset table.  PKWARE output is the
+ * smallest the DCL format allows, so it is much slower than
+ * mpqfs_writer_add_file().
+ *
+ * @param writer    Writer handle.
+ * @param filename  Archive-relative path, as for mpqfs_writer_add_file().
+ * @param data      Pointer to the file data (may be NULL if size is 0).
+ * @param size      Size of the file data in bytes.
+ * @param methods   Bitwise OR of MPQFS_COMPRESS_* flags.
+ * @return          MPQFS_OK on success, MPQFS_ERR_UNSUPPORTED_COMPRESSION
+ *                  if a method is not in
+ *                  mpqfs_writer_supported_compression(), or another
+ *                  error code.
+ */
+MPQFS_API mpqfs_error_code mpqfs_writer_add_file_ex(mpqfs_writer_t *writer,
+    const char *filename,
+    const void *data, size_t size,
+    unsigned methods);
+
+#endif /* MPQFS_HAS_WRITER_EX */
+
 /**
  * Finalise the archive and close the writer.
  *

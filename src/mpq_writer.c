@@ -282,8 +282,10 @@ static mpqfs_error_code MpqCompressAndWriteFile(
     const uint8_t *fileData, uint32_t fileSize,
     uint16_t sectorSizeShift,
     uint32_t fileOffset,
-    mpqfs_writer_file_t *entry)
+    mpqfs_writer_file_t *entry,
+    unsigned options)
 {
+	(void)options;
 	uint32_t sectorSize = 512U << sectorSizeShift;
 	int dictBits = (int)sectorSizeShift + 6; /* shift=3 → bits=6 (4096) */
 
@@ -392,6 +394,13 @@ static mpqfs_error_code MpqCompressAndWriteFile(
 mpqfs_error_code mpqfs_writer_add_file(mpqfs_writer_t *writer, const char *filename,
     const void *data, size_t size)
 {
+	return mpq_writer_add_encoded(writer, filename, data, size, MpqCompressAndWriteFile, 0);
+}
+
+mpqfs_error_code mpq_writer_add_encoded(mpqfs_writer_t *writer, const char *filename,
+    const void *data, size_t size,
+    mpq_writer_encode_fn encode, unsigned options)
+{
 	MPQFS_RET_CHECK(writer && filename, MPQFS_ERR_INVALID_ARGUMENT);
 
 	MPQFS_RET_CHECK(data || size <= 0, MPQFS_ERR_INVALID_ARGUMENT);
@@ -422,12 +431,12 @@ mpqfs_error_code mpqfs_writer_add_file(mpqfs_writer_t *writer, const char *filen
 	mpqfs_writer_file_t *entry = &writer->files[writer->file_count];
 	entry->filename = nameCopy;
 
-	mpqfs_error_code rc = MpqCompressAndWriteFile(
+	mpqfs_error_code rc = encode(
 	    &writer->io, writer->ds,
 	    (const uint8_t *)data, (uint32_t)size,
 	    writer->sector_size_shift,
 	    writer->data_cursor,
-	    entry);
+	    entry, options);
 	if (MPQFS_UNLIKELY(rc != MPQFS_OK)) {
 		free(nameCopy);
 		entry->filename = NULL;

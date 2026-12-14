@@ -2489,6 +2489,166 @@ static int InteractiveMode(const char *mpqPath, const char *filename)
 	return 0;
 }
 
+#if defined(MPQFS_HAS_WRITER_EX) && MPQFS_HAS_WRITER_EX
+
+/* -----------------------------------------------------------------------
+ * Extended writer tests
+ * ----------------------------------------------------------------------- */
+
+/* Mixed content: text, runs, a gradient and noise, so that different
+ * sectors favour different methods and stream variants. */
+static void FillMixed(uint8_t *buf, size_t size, uint32_t seed)
+{
+	static const char text[] = "The Butcher is waiting in the Chamber of Bone; "
+	                           "Ah, fresh meat! Stay awhile and listen. ";
+	uint32_t rng = seed;
+	for (size_t i = 0; i < size; i++) {
+		size_t part = (i / 1500) % 4;
+		rng = rng * 1103515245 + 12345;
+		switch (part) {
+		case 0: buf[i] = (uint8_t)text[(i * 7 / 5) % (sizeof(text) - 1)]; break;
+		case 1: buf[i] = (uint8_t)((i / 37) % 3 == 0 ? 0 : (rng >> 28)); break;
+		case 2: buf[i] = (uint8_t)(i / 13); break;
+		default: buf[i] = (uint8_t)(rng >> 16); break;
+		}
+	}
+}
+
+/* Write |data| as "f" with |methods| and |shift|, read it back, and
+ * return the block flags and compressed size. */
+static int WriterExRoundtrip(const char *path, const uint8_t *data, size_t size,
+    unsigned methods, uint16_t shift, uint32_t *outFlags, uint32_t *outCompSize)
+{
+	mpqfs_writer_t *writer;
+	if (mpqfs_writer_create(path, 16, &writer) != MPQFS_OK)
+		return 0;
+	if (mpqfs_writer_set_sector_size_shift(writer, shift) != MPQFS_OK
+	    || mpqfs_writer_add_file_ex(writer, "dir\\f", data, size, methods) != MPQFS_OK) {
+		mpqfs_writer_discard(writer);
+		return 0;
+	}
+	if (mpqfs_writer_close(writer) != MPQFS_OK)
+		return 0;
+
+	mpqfs_archive_t *archive;
+	if (mpqfs_open(path, &archive) != MPQFS_OK)
+		return 0;
+	int ok = 0;
+	uint32_t bi = mpq_lookup_file(archive, "dir\\f");
+	void *read = NULL;
+	size_t readSize = 0;
+	if (bi != UINT32_MAX && mpqfs_read_file(archive, "dir\\f", &read, &readSize) == MPQFS_OK) {
+		ok = readSize == size && (size == 0 || memcmp(read, data, size) == 0);
+		*outFlags = archive->block_table[bi].flags;
+		*outCompSize = archive->block_table[bi].compressed_size;
+	}
+	free(read);
+	mpqfs_close(archive);
+	return ok;
+}
+
+static void TestWriterExMethods(void)
+{
+	TEST_BEGIN("writer_ex_methods");
+
+	const char *tmpPath = "/tmp/mpqfs_test_writer_ex.mpq";
+	const size_t sizes[] = { 0, 1, 2, 3, 517, 4095, 4096, 4097, 3 * 4096 + 123, 40000 };
+	unsigned supported = mpqfs_writer_supported_compression();
+	ASSERT_TRUE(supported & MPQFS_COMPRESS_PKWARE);
+
+	uint8_t *data = (uint8_t *)malloc(40000);
+	ASSERT_NOT_NULL(data);
+	FillMixed(data, 40000, 0x1234);
+
+	for (unsigned methods = 0; methods <= 0x1A; methods++) {
+		if (methods & ~(MPQFS_COMPRESS_ZLIB | MPQFS_COMPRESS_PKWARE | MPQFS_COMPRESS_BZIP2))
+			continue;
+		if (methods & ~supported)
+			continue;
+		for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+			for (uint16_t shift = 0; shift <= 5; shift += 5) {
+				uint32_t flags = 0, compSize = 0;
+				int ok = WriterExRoundtrip(tmpPath, data, sizes[s], methods, shift, &flags, &compSize);
+				if (!ok)
+					printf("    (methods 0x%02X, size %zu, shift %u)\n", methods, sizes[s], shift);
+				ASSERT_TRUE(ok);
+				ASSERT_TRUE(flags & MPQ_FILE_EXISTS);
+				ASSERT_TRUE(compSize <= sizes[s] || sizes[s] == 0);
+				if (flags & (MPQ_FILE_IMPLODE | MPQ_FILE_COMPRESS)) {
+					ASSERT_TRUE(methods != 0);
+					ASSERT_TRUE(((flags & MPQ_FILE_IMPLODE) != 0) == (methods == MPQFS_COMPRESS_PKWARE));
+				} else {
+					ASSERT_EQ_U32(compSize, (uint32_t)sizes[s]);
+				}
+				if (methods == 0 || sizes[s] <= 2)
+					ASSERT_TRUE(!(flags & (MPQ_FILE_IMPLODE | MPQ_FILE_COMPRESS)));
+			}
+		}
+	}
+
+	free(data);
+	remove(tmpPath);
+	TEST_END();
+}
+
+/* The optimal parse must never be larger than the save-game encoder. */
+static void TestWriterExSmallerThanDefault(void)
+{
+	TEST_BEGIN("writer_ex_smaller_than_default");
+
+	const char *tmpPath = "/tmp/mpqfs_test_writer_ex_cmp.mpq";
+	const size_t size = 6 * 4096;
+	uint8_t *data = (uint8_t *)malloc(size);
+	ASSERT_NOT_NULL(data);
+	FillMixed(data, size, 0xBEEF);
+
+	mpqfs_writer_t *writer;
+	ASSERT_TRUE(mpqfs_writer_create(tmpPath, 16, &writer) == MPQFS_OK);
+	ASSERT_TRUE(mpqfs_writer_add_file(writer, "default", data, size) == MPQFS_OK);
+	ASSERT_TRUE(mpqfs_writer_add_file_ex(writer, "optimal", data, size, MPQFS_COMPRESS_PKWARE) == MPQFS_OK);
+	ASSERT_TRUE(mpqfs_writer_close(writer) == MPQFS_OK);
+
+	mpqfs_archive_t *archive;
+	ASSERT_TRUE(mpqfs_open(tmpPath, &archive) == MPQFS_OK);
+	uint32_t a = mpq_lookup_file(archive, "default");
+	uint32_t b = mpq_lookup_file(archive, "optimal");
+	ASSERT_TRUE(a != UINT32_MAX && b != UINT32_MAX);
+	uint32_t defaultSize = archive->block_table[a].compressed_size;
+	uint32_t optimalSize = archive->block_table[b].compressed_size;
+	printf("    (implode: default %u, optimal %u bytes of %zu)\n", defaultSize, optimalSize, size);
+	ASSERT_TRUE(optimalSize <= defaultSize);
+	mpqfs_close(archive);
+
+	free(data);
+	remove(tmpPath);
+	TEST_END();
+}
+
+static void TestWriterExArguments(void)
+{
+	TEST_BEGIN("writer_ex_arguments");
+
+	const char *tmpPath = "/tmp/mpqfs_test_writer_ex_args.mpq";
+	mpqfs_writer_t *writer;
+	ASSERT_TRUE(mpqfs_writer_create(tmpPath, 16, &writer) == MPQFS_OK);
+	ASSERT_TRUE(mpqfs_writer_set_sector_size_shift(writer, 11) == MPQFS_ERR_INVALID_ARGUMENT);
+	ASSERT_TRUE(mpqfs_writer_add_file_ex(writer, "x", "x", 1, 0x01) == MPQFS_ERR_UNSUPPORTED_COMPRESSION);
+	ASSERT_TRUE(mpqfs_writer_set_sector_size_shift(writer, 4) == MPQFS_OK);
+	ASSERT_TRUE(mpqfs_writer_add_file_ex(writer, "x", "x", 1, MPQFS_COMPRESS_NONE) == MPQFS_OK);
+	ASSERT_TRUE(mpqfs_writer_set_sector_size_shift(writer, 3) == MPQFS_ERR_INVALID_ARGUMENT);
+	ASSERT_TRUE(mpqfs_writer_set_sector_size_shift(NULL, 3) == MPQFS_ERR_INVALID_ARGUMENT);
+	ASSERT_TRUE(mpqfs_writer_close(writer) == MPQFS_OK);
+
+	mpqfs_archive_t *archive;
+	ASSERT_TRUE(mpqfs_open(tmpPath, &archive) == MPQFS_OK);
+	ASSERT_EQ_U32(archive->sector_size, 8192);
+	mpqfs_close(archive);
+	remove(tmpPath);
+	TEST_END();
+}
+
+#endif /* MPQFS_HAS_WRITER_EX */
+
 /* -----------------------------------------------------------------------
  * Main
  * ----------------------------------------------------------------------- */
@@ -2558,6 +2718,13 @@ int main(int argc, char *argv[])
 	TestPkNullSafety();
 	TestPkSentinel();
 	TestHashTypeConstants();
+
+#if defined(MPQFS_HAS_WRITER_EX) && MPQFS_HAS_WRITER_EX
+	/* Extended writer tests */
+	TestWriterExMethods();
+	TestWriterExSmallerThanDefault();
+	TestWriterExArguments();
+#endif
 
 	printf("\n");
 	printf("Results: %d/%d passed", g_tests_passed, g_tests_run);
